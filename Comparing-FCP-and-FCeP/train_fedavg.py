@@ -13,12 +13,12 @@ import torch
 import torch.nn as nn
 from torch.utils.data import DataLoader
 
-from load_data_v2 import (
+from load_data import (
     load_cifar10,
     load_cifar10_calibration,
 )
-from prepare_data_v2 import create_client_splits
-from model_v2 import create_model
+from prepare_data_federated import create_client_splits
+from model import create_model
 
 
 # --------------------------------------------------
@@ -29,6 +29,7 @@ DATASET_NAME = "CIFAR10"
 
 NUM_ROUNDS = 50
 LOCAL_EPOCHS = 2
+SEED = 42
 
 BATCH_SIZE = 64
 LEARNING_RATE = 0.01
@@ -256,12 +257,12 @@ def train_fedavg(client_data, test_dataset):
         global_model.load_state_dict(global_weights)
 
         # Evaluate the global model after aggregation.
-        global_accuracy = evaluate(
-            global_model,
-            test_dataset,
-        )
-
         if print_round:
+            global_accuracy = evaluate(
+                global_model,
+                test_dataset,
+            )
+        
             print(f"Global accuracy: {100 * global_accuracy:.2f}%")
 
     return global_model
@@ -273,6 +274,7 @@ def train_fedavg(client_data, test_dataset):
 # --------------------------------------------------
 
 if __name__ == "__main__":
+    torch.manual_seed(SEED)
 
     print("\nLoading CIFAR-10...")
 

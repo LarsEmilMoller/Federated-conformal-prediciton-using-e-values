@@ -138,7 +138,7 @@ def prepare_data_single_client(
 # --------------------------------------------------
 
 if __name__ == "__main__":
-    from load_data_v2 import (
+    from load_data import (
         load_cifar10,
         load_cifar10_calibration,
     )

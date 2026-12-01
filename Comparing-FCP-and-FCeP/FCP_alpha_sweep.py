@@ -9,17 +9,18 @@ Created on Fri Oct 16 13:47:38 2026
 
 from pathlib import Path
 import math
+import random
 
 import torch
 from torch.utils.data import DataLoader
 from tdigest import TDigest
 
-from load_data_v2 import (
+from load_data import (
     load_cifar10,
     load_cifar10_calibration,
 )
-from prepare_data_v2 import create_client_splits
-from model_v2 import create_model
+from prepare_data_federated import create_client_splits
+from model import create_model
 
 
 # ==================================================
@@ -43,6 +44,7 @@ ALPHAS = [
 ]
 
 BATCH_SIZE = 128
+SEED = 42
 
 SCRIPT_DIR = Path(__file__).resolve().parent
 
@@ -77,7 +79,7 @@ def load_model():
     if not MODEL_PATH.exists():
         raise FileNotFoundError(
             f"Model not found: {MODEL_PATH}\n"
-            "Run train_fedavg_v2.py first."
+            "Run train_fedavg.py first."
         )
 
     model = create_model(DATASET_NAME)
@@ -257,14 +259,8 @@ def compute_fcp_quantile(
 # Prediction sets and evaluation
 # ==================================================
 
-def evaluate_alpha(model, test_dataset, q_alpha):
-    """
-    Evaluate prediction sets:
-
-        C_alpha(x) = {y : 1 - p_y(x) <= q_alpha}
-
-    Returns empirical coverage and average set size.
-    """
+def compute_test_scores(model, test_dataset):
+    """Compute LAC scores for every test image and candidate class."""
 
     loader = DataLoader(
         test_dataset,
@@ -272,55 +268,52 @@ def evaluate_alpha(model, test_dataset, q_alpha):
         shuffle=False,
     )
 
-    covered_count = 0
-    total_count = 0
-    total_set_size = 0
+    all_scores = []
+    all_labels = []
 
     model.eval()
 
     with torch.no_grad():
         for images, labels in loader:
             images = images.to(DEVICE)
-            labels = labels.to(DEVICE)
 
             logits = model(images)
-
-            probabilities = torch.softmax(
-                logits,
-                dim=1,
-            )
-
+            probabilities = torch.softmax(logits, dim=1)
             scores = 1.0 - probabilities
 
-            included_classes = scores <= q_alpha
+            all_scores.append(scores.cpu())
+            all_labels.append(labels.cpu())
 
-            covered = included_classes.gather(
-                dim=1,
-                index=labels.unsqueeze(1),
-            )
+    if not all_scores:
+        raise ValueError("The test dataset is empty.")
 
-            set_sizes = included_classes.sum(dim=1)
+    test_scores = torch.cat(all_scores, dim=0)
+    test_labels = torch.cat(all_labels, dim=0)
 
-            covered_count += int(
-                covered.sum().item()
-            )
+    return test_scores, test_labels
 
-            total_set_size += int(
-                set_sizes.sum().item()
-            )
 
-            total_count += labels.size(0)
+def evaluate_alpha(test_scores, test_labels, q_alpha):
+    """
+    Evaluate prediction sets using precomputed test scores:
 
-    if total_count == 0:
-        raise ValueError(
-            "The test dataset is empty."
-        )
+        C_alpha(x) = {y : 1 - p_y(x) <= q_alpha}
 
-    coverage = covered_count / total_count
+    Returns empirical coverage and average set size.
+    """
 
-    average_set_size = (
-        total_set_size / total_count
+    included_classes = test_scores <= q_alpha
+
+    covered = included_classes.gather(
+        dim=1,
+        index=test_labels.unsqueeze(1),
     )
+
+    set_sizes = included_classes.sum(dim=1)
+    total_count = test_labels.size(0)
+
+    coverage = covered.sum().item() / total_count
+    average_set_size = set_sizes.sum().item() / total_count
 
     return coverage, average_set_size
 
@@ -330,6 +323,8 @@ def evaluate_alpha(model, test_dataset, q_alpha):
 # ==================================================
 
 if __name__ == "__main__":
+    random.seed(SEED)
+    torch.manual_seed(SEED)
 
     print("\nLoading trained FedAvg model...")
     model = load_model()
@@ -406,6 +401,10 @@ if __name__ == "__main__":
         len(global_digest),
     )
 
+    # Compute test scores once and reuse them for every alpha.
+    print("\nComputing test scores...")
+    test_scores, test_labels = compute_test_scores(model, test_dataset)
+
     # Evaluate the paper's adjusted quantile for each alpha.
     print("\nFederated Conformal Prediction: T-Digest")
     print("=" * 76)
@@ -427,8 +426,8 @@ if __name__ == "__main__":
         )
 
         coverage, average_size = evaluate_alpha(
-            model,
-            test_dataset,
+            test_scores,
+            test_labels,
             q_alpha,
         )
 
@@ -441,4 +440,5 @@ if __name__ == "__main__":
 
     print("=" * 76)
     print("FCP evaluation complete.")
+
 

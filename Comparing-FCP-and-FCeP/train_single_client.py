@@ -38,7 +38,7 @@ SCRIPT_DIR = Path(__file__).resolve().parent
 RESULTS_DIR = SCRIPT_DIR / "results"
 RESULTS_DIR.mkdir(parents=True, exist_ok=True)
 
-MODEL_PATH = RESULTS_DIR / "cnn_single_client_v3.pt"
+MODEL_PATH = RESULTS_DIR / "cnn_single_client_cifar10.pt"
 
 
 # --------------------------------------------------

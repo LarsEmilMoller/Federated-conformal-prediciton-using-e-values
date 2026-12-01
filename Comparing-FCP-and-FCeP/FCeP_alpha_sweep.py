@@ -6,17 +6,18 @@ Created on Fri Oct 16 14:08:31 2026
 @author: livboethrysoe
 """
 
+
 from pathlib import Path
 
 import torch
 from torch.utils.data import DataLoader
 
-from load_data_v2 import (
+from load_data import (
     load_cifar10,
     load_cifar10_calibration,
 )
-from prepare_data_v2 import create_client_splits
-from model_v2 import create_model
+from prepare_data_federated import create_client_splits
+from model import create_model
 
 
 # ==================================================
@@ -41,6 +42,7 @@ ALPHAS = [
 
 
 BATCH_SIZE = 128
+SEED = 42
 
 SCRIPT_DIR = Path(__file__).resolve().parent
 
@@ -75,7 +77,7 @@ def load_model():
     if not MODEL_PATH.exists():
         raise FileNotFoundError(
             f"Model not found: {MODEL_PATH}\n"
-            "Run train_fedavg_v2.py first."
+            "Run train_fedavg.py first."
         )
 
     model = create_model(DATASET_NAME)
@@ -318,6 +320,7 @@ def evaluate_alpha(
 # ==================================================
 
 if __name__ == "__main__":
+    torch.manual_seed(SEED)
 
     print("\nLoading trained FedAvg model...")
     model = load_model()

@@ -15,8 +15,8 @@ import numpy as np
 import torch
 from torch.utils.data import DataLoader, Subset
 
-from load_data_v2 import load_cifar10, load_cifar10_calibration
-from model_v2 import create_model
+from load_data import load_cifar10, load_cifar10_calibration
+from model import create_model
 
 
 """
