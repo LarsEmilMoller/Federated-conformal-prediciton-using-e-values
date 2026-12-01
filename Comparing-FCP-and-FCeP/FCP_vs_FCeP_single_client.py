@@ -52,7 +52,7 @@ BATCH_SIZE = 128
 PROJECT_DIR = Path(__file__).resolve().parent
 RESULTS_DIR = PROJECT_DIR / "results"
 
-MODEL_PATH = RESULTS_DIR / "cnn_single_client_v3.pt"
+MODEL_PATH = RESULTS_DIR / "cnn_single_client_cifar10.pt"
 RESULTS_PATH = RESULTS_DIR / "single_client_fcp_fcep_alpha_sweep.csv"
 
 DEVICE = torch.device(
@@ -85,7 +85,7 @@ def load_model():
     if "model_state_dict" not in checkpoint:
         raise KeyError(
             "Expected 'model_state_dict' in the checkpoint. "
-            "Check the format of cnn_single_client_v3.pt."
+            "Check the format of cnn_single_client_cifar10.pt."
         )
 
     model.load_state_dict(checkpoint["model_state_dict"])
