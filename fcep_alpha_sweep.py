@@ -1,0 +1,390 @@
+#!/usr/bin/env python3
+# -*- coding: utf-8 -*-
+"""
+Created on Fri Oct 16 14:08:31 2026
+
+@author: livboethrysoe
+"""
+
+from pathlib import Path
+
+import torch
+from torch.utils.data import DataLoader
+
+from load_data_v2 import (
+    load_cifar10,
+    load_cifar10_calibration,
+)
+from prepare_data_v2 import create_client_splits
+from model_v2 import create_model
+
+
+# ==================================================
+# Configuration
+# ==================================================
+
+DATASET_NAME = "CIFAR10"
+
+ALPHAS = [
+    0.05,
+    0.10,
+    0.20,
+    0.30,
+    0.40,
+    0.50,
+    0.60,
+    0.70,
+    0.80,
+    0.90,
+    0.95,
+]
+
+
+BATCH_SIZE = 128
+
+SCRIPT_DIR = Path(__file__).resolve().parent
+
+MODEL_PATH = (
+    SCRIPT_DIR
+    / "results"
+    / "fedavg_cifar10.pt"
+)
+
+
+# ==================================================
+# Device
+# ==================================================
+
+if torch.cuda.is_available():
+    DEVICE = torch.device("cuda")
+elif torch.backends.mps.is_available():
+    DEVICE = torch.device("mps")
+else:
+    DEVICE = torch.device("cpu")
+
+print("Device:", DEVICE)
+
+
+# ==================================================
+# Load trained global model
+# ==================================================
+
+def load_model():
+    """Load the global model previously trained using FedAvg."""
+
+    if not MODEL_PATH.exists():
+        raise FileNotFoundError(
+            f"Model not found: {MODEL_PATH}\n"
+            "Run train_fedavg_v2.py first."
+        )
+
+    model = create_model(DATASET_NAME)
+
+    state_dict = torch.load(
+        MODEL_PATH,
+        map_location="cpu",
+    )
+
+    model.load_state_dict(state_dict)
+    model.to(DEVICE)
+    model.eval()
+
+    return model
+
+
+# ==================================================
+# Compute global calibration statistics
+# ==================================================
+
+def compute_global_statistics(
+    model,
+    client_data,
+):
+    """
+    Compute the sum of all calibration LAC scores and
+    the total number of calibration examples.
+
+        S(x, y) = 1 - p_y(x)
+
+        S_G = sum_k sum_i S(X_i^k, Y_i^k)
+        N   = sum_k n_k
+
+    Each client contributes its local score sum and
+    calibration sample count to the server.
+    """
+
+    S_G = 0.0
+    N = 0
+
+    model.eval()
+
+    with torch.no_grad():
+
+        for client_id, data in client_data.items():
+
+            calibration_dataset = data["calibration"]
+
+            loader = DataLoader(
+                calibration_dataset,
+                batch_size=BATCH_SIZE,
+                shuffle=False,
+            )
+
+            client_score_sum = 0.0
+            client_N = 0
+
+            for images, labels in loader:
+
+                images = images.to(DEVICE)
+                labels = labels.to(DEVICE)
+
+                logits = model(images)
+
+                probabilities = torch.softmax(
+                    logits,
+                    dim=1,
+                )
+
+                true_probabilities = probabilities.gather(
+                    dim=1,
+                    index=labels.unsqueeze(1),
+                ).squeeze(1)
+
+                scores = 1.0 - true_probabilities
+
+                client_score_sum += scores.sum().item()
+                client_N += labels.size(0)
+
+            S_G += client_score_sum
+            N += client_N
+
+            print(
+                f"Client {client_id}: "
+                f"n_k = {client_N}, "
+                f"local score sum = {client_score_sum:.4f}"
+            )
+
+    if N <= 0:
+        raise ValueError(
+            "The total calibration size must be positive."
+        )
+
+    return S_G, N
+
+
+# ==================================================
+# Compute test e-values
+# ==================================================
+
+def compute_test_e_values(
+    model,
+    test_dataset,
+    S_G,
+    N,
+    K,
+):
+    """
+    Compute candidate-label federated e-values for all
+    test examples.
+
+        E_y^fed =
+            S(X_test, y) /
+            ((S_G + S(X_test, y) + (K - 1)) / (N + K))
+
+    Returns:
+        test_e_values: tensor of shape [n_test, num_classes]
+        test_labels: tensor of shape [n_test]
+
+    The same test e-values can be reused for every alpha.
+    """
+
+    if N <= 0:
+        raise ValueError(
+            "N must be positive."
+        )
+
+    if K <= 0:
+        raise ValueError(
+            "K must be positive."
+        )
+
+    loader = DataLoader(
+        test_dataset,
+        batch_size=BATCH_SIZE,
+        shuffle=False,
+    )
+
+    all_e_values = []
+    all_labels = []
+
+    model.eval()
+
+    with torch.no_grad():
+
+        for images, labels in loader:
+
+            images = images.to(DEVICE)
+
+            logits = model(images)
+
+            probabilities = torch.softmax(
+                logits,
+                dim=1,
+            )
+
+            # LAC score for every possible class.
+            scores = 1.0 - probabilities
+
+            denominator = (
+                S_G
+                + scores
+                + (K - 1)
+            ) / (N + K)
+
+            e_values = scores / denominator
+
+            all_e_values.append(
+                e_values.cpu()
+            )
+
+            all_labels.append(
+                labels.cpu()
+            )
+
+    if not all_e_values:
+        raise ValueError(
+            "The test dataset is empty."
+        )
+
+    test_e_values = torch.cat(
+        all_e_values,
+        dim=0,
+    )
+
+    test_labels = torch.cat(
+        all_labels,
+        dim=0,
+    )
+
+    return test_e_values, test_labels
+
+
+# ==================================================
+# Evaluate prediction sets
+# ==================================================
+
+def evaluate_alpha(
+    test_e_values,
+    test_labels,
+    alpha,
+):
+    """
+    Evaluate FCeP prediction sets:
+
+        C_N^alpha(x) = {y : E_y^fed < 1 / alpha}
+
+    Returns empirical coverage and average set size.
+    """
+
+    if not 0 < alpha < 1:
+        raise ValueError(
+            "alpha must be strictly between 0 and 1."
+        )
+
+    threshold = 1.0 / alpha
+
+    included_classes = (
+        test_e_values < threshold
+    )
+
+    covered = included_classes.gather(
+        dim=1,
+        index=test_labels.unsqueeze(1),
+    ).squeeze(1)
+
+    set_sizes = included_classes.sum(
+        dim=1
+    )
+
+    coverage = covered.float().mean().item()
+
+    average_set_size = set_sizes.float().mean().item()
+
+    return coverage, average_set_size
+
+
+# ==================================================
+# Main
+# ==================================================
+
+if __name__ == "__main__":
+
+    print("\nLoading trained FedAvg model...")
+    model = load_model()
+
+    print("\nLoading CIFAR-10 datasets...")
+
+    train_dataset, test_dataset = load_cifar10()
+
+    calibration_dataset = load_cifar10_calibration()
+
+    print("\nCreating client splits...")
+
+    client_data = create_client_splits(
+        train_dataset,
+        calibration_dataset,
+    )
+
+    K = len(client_data)
+
+    print("Number of clients:", K)
+
+    print("\nComputing global calibration statistics...")
+    print("=" * 60)
+
+    S_G, N = compute_global_statistics(
+        model,
+        client_data,
+    )
+
+    print("\nTotal calibration examples:", N)
+    print("Global calibration score sum S_G:", round(S_G, 6))
+
+    print("\nComputing test e-values...")
+    test_e_values, test_labels = compute_test_e_values(
+        model=model,
+        test_dataset=test_dataset,
+        S_G=S_G,
+        N=N,
+        K=K,
+    )
+
+    print("Number of test examples:", len(test_labels))
+
+    print("\nFederated Conformal e-Prediction (FCeP)")
+    print("=" * 65)
+    print(
+        f"{'alpha':>7} | "
+        f"{'Threshold':>10} | "
+        f"{'Coverage':>10} | "
+        f"{'Avg set size':>13}"
+    )
+    print("-" * 65)
+
+    for alpha in ALPHAS:
+
+        coverage, average_size = evaluate_alpha(
+            test_e_values=test_e_values,
+            test_labels=test_labels,
+            alpha=alpha,
+        )
+
+        print(
+            f"{alpha:>7.2f} | "
+            f"{1.0 / alpha:>10.3f} | "
+            f"{100 * coverage:>9.2f}% | "
+            f"{average_size:>13.3f}"
+        )
+
+    print("=" * 65)
+    print("FCeP evaluation complete.")
