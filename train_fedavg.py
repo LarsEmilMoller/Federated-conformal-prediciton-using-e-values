@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
 """
-Created on Wed Oct 14 17:42:35 2026
+Created on Fri Oct 16 09:01:03 2026
 
 @author: livboethrysoe
 """
@@ -13,9 +13,12 @@ import torch
 import torch.nn as nn
 from torch.utils.data import DataLoader
 
-from load_data import load_cifar10
-from prepare_data import create_client_splits
-from model import create_model
+from load_data_v2 import (
+    load_cifar10,
+    load_cifar10_calibration,
+)
+from prepare_data_v2 import create_client_splits
+from model_v2 import create_model
 
 
 # --------------------------------------------------
@@ -30,6 +33,7 @@ LOCAL_EPOCHS = 2
 BATCH_SIZE = 64
 LEARNING_RATE = 0.01
 MOMENTUM = 0.9
+WEIGHT_DECAY = 5e-4
 
 SCRIPT_DIR = Path(__file__).resolve().parent
 RESULTS_DIR = SCRIPT_DIR / "results"
@@ -58,7 +62,8 @@ print("Device:", DEVICE)
 
 def train_client(model, dataset):
     """
-    Train a local client model.
+    Train a local client model for the specified number
+    of epochs and return its weights and average batch loss.
     """
 
     loader = DataLoader(
@@ -73,6 +78,7 @@ def train_client(model, dataset):
         model.parameters(),
         lr=LEARNING_RATE,
         momentum=MOMENTUM,
+        weight_decay=WEIGHT_DECAY,
     )
 
     model.train()
@@ -81,20 +87,14 @@ def train_client(model, dataset):
     num_batches = 0
 
     for epoch in range(LOCAL_EPOCHS):
-
         for images, labels in loader:
-
             images = images.to(DEVICE)
             labels = labels.to(DEVICE)
 
             optimizer.zero_grad()
 
             logits = model(images)
-
-            loss = criterion(
-                logits,
-                labels,
-            )
+            loss = criterion(logits, labels)
 
             loss.backward()
             optimizer.step()
@@ -104,44 +104,74 @@ def train_client(model, dataset):
 
     average_loss = total_loss / num_batches
 
-    return model.state_dict(), average_loss
+    # Copy weights to CPU before returning them.
+    client_weights = {
+        name: tensor.detach().cpu().clone()
+        for name, tensor in model.state_dict().items()
+    }
+
+    return client_weights, average_loss
 
 
 # --------------------------------------------------
 # FedAvg aggregation
 # --------------------------------------------------
 
-def average_weights(client_weight_dicts):
+def average_weights(client_weight_dicts, client_sizes):
     """
-    Standard FedAvg parameter averaging.
+    Aggregate client model weights using sample-size-weighted
+    FedAvg. Non-floating-point buffers are copied from the
+    first client rather than averaged.
     """
 
-    aggregated_weights = deepcopy(
-        client_weight_dicts[0]
-    )
+    if not client_weight_dicts:
+        raise ValueError("No client weights were provided.")
 
-    for parameter_name in aggregated_weights.keys():
-
-        for client_idx in range(
-            1,
-            len(client_weight_dicts)
-        ):
-
-            aggregated_weights[parameter_name] += (
-                client_weight_dicts[client_idx][parameter_name]
-            )
-
-        aggregated_weights[parameter_name] /= len(
-            client_weight_dicts
+    if len(client_weight_dicts) != len(client_sizes):
+        raise ValueError(
+            "The number of client models and client sizes must match."
         )
+
+    if any(size <= 0 for size in client_sizes):
+        raise ValueError("All client training sizes must be positive.")
+
+    total_size = sum(client_sizes)
+
+    aggregated_weights = deepcopy(client_weight_dicts[0])
+
+    for parameter_name in aggregated_weights:
+        first_tensor = client_weight_dicts[0][parameter_name]
+
+        if torch.is_floating_point(first_tensor):
+            weighted_sum = torch.zeros_like(first_tensor)
+
+            for client_weights, client_size in zip(
+                client_weight_dicts,
+                client_sizes,
+            ):
+                weighted_sum += (
+                    client_weights[parameter_name]
+                    * (client_size / total_size)
+                )
+
+            aggregated_weights[parameter_name] = weighted_sum
+
+        else:
+            # For example, BatchNorm's num_batches_tracked.
+            aggregated_weights[parameter_name] = first_tensor.clone()
 
     return aggregated_weights
 
+
 # --------------------------------------------------
-# Evaluation
+# Global model evaluation
 # --------------------------------------------------
 
 def evaluate(model, dataset):
+    """
+    Evaluate a model and return its accuracy as a proportion
+    between 0 and 1.
+    """
 
     loader = DataLoader(
         dataset,
@@ -155,23 +185,18 @@ def evaluate(model, dataset):
     total = 0
 
     with torch.no_grad():
-
         for images, labels in loader:
-
             images = images.to(DEVICE)
             labels = labels.to(DEVICE)
 
             logits = model(images)
+            predictions = logits.argmax(dim=1)
 
-            predictions = logits.argmax(
-                dim=1
-            )
-
-            correct += (
-                predictions == labels
-            ).sum().item()
-
+            correct += (predictions == labels).sum().item()
             total += labels.size(0)
+
+    if total == 0:
+        raise ValueError("Cannot evaluate on an empty dataset.")
 
     return correct / total
 
@@ -181,63 +206,66 @@ def evaluate(model, dataset):
 # --------------------------------------------------
 
 def train_fedavg(client_data, test_dataset):
+    """
+    Train a global model using FedAvg.
 
-    global_model = create_model(
-        DATASET_NAME
-    ).to(DEVICE)
+    Print client training losses and global accuracy
+    in round 1 and every 10 rounds thereafter.
+    """
 
-    for round_number in range(NUM_ROUNDS):
+    global_model = create_model(DATASET_NAME).to(DEVICE)
 
-        print(
-            f"\nCommunication Round "
-            f"{round_number + 1}/{NUM_ROUNDS}"
+    for round_num in range(1, NUM_ROUNDS + 1):
+
+        print_round = (
+            round_num == 1 or round_num % 10 == 0
         )
+
+        if print_round:
+            print(f"\nCommunication Round {round_num}/{NUM_ROUNDS}")
 
         client_weights = []
+        client_sizes = []
 
-        for client_id in client_data:
+        # Train each client locally.
+        for client_id, data in client_data.items():
 
-            print(
-                f"Training Client {client_id}"
+            if print_round:
+                print(f"Training Client {client_id}")
+
+            client_model = create_model(DATASET_NAME).to(DEVICE)
+            client_model.load_state_dict(global_model.state_dict())
+
+            weights, loss = train_client(
+                client_model,
+                data["train"],
             )
 
-            local_model = deepcopy(
-                global_model
-            )
+            client_weights.append(weights)
+            client_sizes.append(len(data["train"]))
 
-            local_state_dict, avg_loss = train_client(
-                local_model,
-                client_data[client_id]["train"],
-            )
+            if print_round:
+                print(f"Average training loss: {loss:.4f}")
 
-            print(
-                f"Average training loss: "
-                f"{avg_loss:.4f}"
-            )
-
-            client_weights.append(
-                local_state_dict
-            )
-
-        averaged_weights = average_weights(
-            client_weights
+        # Aggregate the client models.
+        global_weights = average_weights(
+            client_weights,
+            client_sizes,
         )
 
-        global_model.load_state_dict(
-            averaged_weights
-        )
+        global_model.load_state_dict(global_weights)
 
-        accuracy = evaluate(
+        # Evaluate the global model after aggregation.
+        global_accuracy = evaluate(
             global_model,
             test_dataset,
         )
 
-        print(
-            f"Global accuracy: "
-            f"{100 * accuracy:.2f}%"
-        )
+        if print_round:
+            print(f"Global accuracy: {100 * global_accuracy:.2f}%")
 
     return global_model
+
 
 
 # --------------------------------------------------
@@ -248,14 +276,14 @@ if __name__ == "__main__":
 
     print("\nLoading CIFAR-10...")
 
-    train_dataset, test_dataset = (
-        load_cifar10()
-    )
+    train_dataset, test_dataset = load_cifar10()
+    calibration_dataset = load_cifar10_calibration()
 
     print("Creating client splits...")
 
     client_data = create_client_splits(
-        train_dataset
+        train_dataset,
+        calibration_dataset,
     )
 
     print("Starting FedAvg training...")
@@ -265,21 +293,22 @@ if __name__ == "__main__":
         test_dataset,
     )
 
+    # Save the final global model's state dictionary.
     torch.save(
         global_model.state_dict(),
         MODEL_PATH,
     )
 
-    print(
-        f"\nModel saved to:\n{MODEL_PATH}"
-    )
+    print(f"\nModel saved to:\n{MODEL_PATH}")
 
+    # Report final test accuracy.
     final_accuracy = evaluate(
         global_model,
         test_dataset,
     )
 
     print(
-        f"\nFinal test accuracy: "
+        f"\nFinal global test accuracy: "
         f"{100 * final_accuracy:.2f}%"
     )
+
