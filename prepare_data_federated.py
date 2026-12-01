@@ -10,7 +10,7 @@ Created on Fri Oct 16 12:52:08 2026
 import numpy as np
 from torch.utils.data import Subset
 
-from load_data_v2 import (
+from load_data import (
     load_cifar10,
     load_cifar10_calibration,
 )
