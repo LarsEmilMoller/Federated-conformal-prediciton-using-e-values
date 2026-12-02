@@ -7,7 +7,11 @@ Created on Fri Oct 16 14:08:31 2026
 """
 
 
+
 from pathlib import Path
+import csv
+
+import matplotlib.pyplot as plt
 
 import torch
 from torch.utils.data import DataLoader
@@ -316,6 +320,100 @@ def evaluate_alpha(
 
 
 # ==================================================
+# Plotting and result storage
+# ==================================================
+
+def save_and_plot_results(results, K):
+    """Save this sweep and plot it, comparing both methods when available."""
+    results_dir = SCRIPT_DIR / "results"
+    results_dir.mkdir(parents=True, exist_ok=True)
+
+    csv_path = results_dir / "fcep_federated_alpha_sweep.csv"
+    with csv_path.open("w", newline="") as csvfile:
+        writer = csv.DictWriter(csvfile, fieldnames=[
+            "alpha", "coverage", "mean_set_size", "K"
+        ])
+        writer.writeheader()
+        writer.writerows(results)
+    print(f"Results saved to:\n{csv_path}")
+
+    # Always plot the current method. If the other sweep has already
+    # been run, also produce the combined comparison figure.
+    methods = {"FCeP": results}
+    other_path = results_dir / "fcp_federated_alpha_sweep.csv"
+    if other_path.exists():
+        with other_path.open(newline="") as csvfile:
+            other_results = [
+                {"alpha": float(row["alpha"]),
+                 "coverage": float(row["coverage"]),
+                 "mean_set_size": float(row["mean_set_size"]),
+                 "K": int(row["K"])}
+                for row in csv.DictReader(csvfile)
+            ]
+        if (sorted(row["alpha"] for row in other_results)
+                == sorted(row["alpha"] for row in results)
+                and all(row["K"] == K for row in other_results)):
+            methods["FCP"] = other_results
+        else:
+            print("Other sweep has different alpha values or K; rerun it to compare.")
+
+    plot_results({"FCeP": results}, K,
+                 results_dir / "fcep_federated_alpha_sweep.pdf")
+    if len(methods) == 2:
+        plot_results(methods, K,
+                     results_dir / "federated_fcp_fcep_alpha_sweep.pdf")
+    else:
+        print("Run the other sweep to generate the combined comparison figure.")
+    plt.show()
+
+
+def plot_results(methods, K, figure_path):
+    fig, (ax_coverage, ax_size) = plt.subplots(
+        1, 2, figsize=(10, 4), layout="constrained"
+    )
+
+    # Use the same colours, markers and axes as the centralized sweep.
+    styles = {"FCP": ("o-", "tab:blue"), "FCeP": ("s-", "tab:orange")}
+    for method in ("FCP", "FCeP"):
+        if method not in methods:
+            continue
+        ordered = sorted(methods[method], key=lambda row: row["alpha"])
+        alphas = [row["alpha"] for row in ordered]
+        marker, color = styles[method]
+        ax_coverage.plot(
+            alphas, [row["coverage"] for row in ordered],
+            marker, color=color, label=method
+        )
+        ax_size.plot(
+            alphas, [row["mean_set_size"] for row in ordered],
+            marker, color=color, label=method
+        )
+
+    ax_coverage.plot(
+        [0, 1], [1, 0], "k--", label=r"Nominal coverage $1-\alpha$"
+    )
+    ax_coverage.set_ylabel("Empirical coverage")
+    ax_coverage.set_ylim(0, 1.02)
+    ax_coverage.set_yticks([0, 0.2, 0.4, 0.6, 0.8, 1])
+    ax_coverage.legend()
+
+    ax_size.set_ylabel("Mean prediction set size")
+    ax_size.set_ylim(0, 10.2)
+    ax_size.set_yticks(range(0, 11, 2))
+    ax_size.legend()
+
+    for ax in (ax_coverage, ax_size):
+        ax.set_xlabel(r"Significance level $\alpha$")
+        ax.set_xlim(0, 1)
+        ax.set_xticks([0, 0.2, 0.4, 0.6, 0.8, 1])
+        ax.grid(True, alpha=0.25)
+
+    fig.suptitle(rf"Federated setting ($K={K}$)")
+    fig.savefig(figure_path, bbox_inches="tight")
+    print(f"Figure saved to:\n{figure_path}")
+
+
+# ==================================================
 # Main
 # ==================================================
 
@@ -374,6 +472,8 @@ if __name__ == "__main__":
     )
     print("-" * 65)
 
+    results = []
+
     for alpha in ALPHAS:
 
         coverage, average_size = evaluate_alpha(
@@ -381,6 +481,13 @@ if __name__ == "__main__":
             test_labels=test_labels,
             alpha=alpha,
         )
+
+        results.append({
+            "alpha": alpha,
+            "coverage": coverage,
+            "mean_set_size": average_size,
+            "K": K,
+        })
 
         print(
             f"{alpha:>7.2f} | "
@@ -391,3 +498,5 @@ if __name__ == "__main__":
 
     print("=" * 65)
     print("FCeP evaluation complete.")
+
+    save_and_plot_results(results, K)
