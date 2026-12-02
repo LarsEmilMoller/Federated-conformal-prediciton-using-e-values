@@ -54,7 +54,7 @@ SCRIPT_DIR = Path(__file__).resolve().parent
 MODEL_PATH = (
     SCRIPT_DIR
     / "results"
-    / "cnn_fedavg_cifar10.pt"
+    / "cnn_fedavg_cifar10_lr_decay.pt"
 )
 
 
