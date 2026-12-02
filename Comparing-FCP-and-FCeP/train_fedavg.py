@@ -30,7 +30,6 @@ DATASET_NAME = "CIFAR10"
 NUM_ROUNDS = 50
 LOCAL_EPOCHS = 2
 SEED = 42
-
 BATCH_SIZE = 64
 LEARNING_RATE = 0.01
 MOMENTUM = 0.9
@@ -40,7 +39,7 @@ SCRIPT_DIR = Path(__file__).resolve().parent
 RESULTS_DIR = SCRIPT_DIR / "results"
 RESULTS_DIR.mkdir(exist_ok=True)
 
-MODEL_PATH = RESULTS_DIR / "fedavg_cifar10.pt"
+MODEL_PATH = RESULTS_DIR / "cnn_fedavg_cifar10.pt"
 
 
 # --------------------------------------------------

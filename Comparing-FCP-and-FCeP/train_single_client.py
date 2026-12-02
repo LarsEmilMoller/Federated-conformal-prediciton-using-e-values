@@ -226,6 +226,18 @@ def train():
     print(f"Best epoch: {best_epoch}")
     print(f"Best model saved to:\n{MODEL_PATH}")
 
+    # Load the best model selected using validation accuracy.
+    checkpoint = torch.load(
+        MODEL_PATH,
+        map_location=DEVICE,
+        weights_only=True,
+    )
+    model.load_state_dict(checkpoint["model_state_dict"])
+
+    # Evaluate the selected model on the test dataset.
+    test_accuracy, _ = evaluate(model, test_dataset)
+    print(f"\nFinal test accuracy: {100 * test_accuracy:.2f}%")
+
     return MODEL_PATH
 
 
