@@ -6,11 +6,11 @@ Created on Fri Oct 16 15:44:32 2026
 @author: livboethrysoe
 """
 
-
 from pathlib import Path
 import csv
 import math
 
+import matplotlib.pyplot as plt
 import numpy as np
 import torch
 from torch.utils.data import DataLoader, Subset
@@ -357,6 +357,64 @@ def evaluate_alpha(
 
 
 # =========================================================
+# Plotting
+# =========================================================
+
+def plot_results(results):
+    # Sort by alpha so the curves run from left to right.
+    ordered = sorted(results, key=lambda row: row["alpha"])
+    alphas = np.array([row["alpha"] for row in ordered])
+
+    fig, (ax_coverage, ax_size) = plt.subplots(
+        1, 2, figsize=(10, 4), layout="constrained"
+    )
+
+    # Empirical coverage.
+    ax_coverage.plot(
+        alphas, [row["fcp_coverage"] for row in ordered],
+        "o-", color="tab:blue", label="FCP"
+    )
+    ax_coverage.plot(
+        alphas, [row["fcep_coverage"] for row in ordered],
+        "s-", color="tab:orange", label="FCeP"
+    )
+    ax_coverage.plot(
+        [0, 1], [1, 0], "k--", label=r"Nominal coverage $1-\alpha$"
+    )
+    ax_coverage.set_ylabel("Empirical coverage")
+    ax_coverage.set_ylim(0, 1.02)
+    ax_coverage.set_yticks(np.linspace(0, 1, 6))
+    ax_coverage.legend()
+
+    # Mean prediction set size.
+    ax_size.plot(
+        alphas, [row["fcp_avg_set_size"] for row in ordered],
+        "o-", color="tab:blue", label="FCP"
+    )
+    ax_size.plot(
+        alphas, [row["fcep_avg_set_size"] for row in ordered],
+        "s-", color="tab:orange", label="FCeP"
+    )
+    ax_size.set_ylabel("Mean prediction set size")
+    ax_size.set_ylim(0, NUM_CLASSES + 0.2)
+    ax_size.set_yticks(np.arange(0, NUM_CLASSES + 1, 2))
+    ax_size.legend()
+
+    for ax in (ax_coverage, ax_size):
+        ax.set_xlabel(r"Significance level $\alpha$")
+        ax.set_xlim(0, 1)
+        ax.set_xticks(np.linspace(0, 1, 6))
+        ax.grid(True, alpha=0.25)
+
+    fig.suptitle(r"Centralized setting ($K=1$)")
+
+    figure_path = RESULTS_DIR / "single_client_fcp_fcep_alpha_sweep.pdf"
+    fig.savefig(figure_path, bbox_inches="tight")
+    print(f"Figure saved to:\n{figure_path}")
+    plt.show()
+
+
+# =========================================================
 # Main experiment
 # =========================================================
 
@@ -419,6 +477,8 @@ def main():
 
     print("\nAlpha sweep completed.")
     print(f"Results saved to:\n{RESULTS_PATH}")
+
+    plot_results(results)
 
 
 if __name__ == "__main__":
